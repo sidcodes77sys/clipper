@@ -108,6 +108,14 @@ def _kill_tree(proc: subprocess.Popen) -> None:
         proc.kill()
 
 
+def spawn(cmd: list[str]) -> subprocess.Popen:
+    """Start a child process in its own process group (so it and its FFmpeg can be killed)."""
+    kwargs = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
+              else {"start_new_session": True})
+    return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                            encoding="utf-8", errors="replace", bufsize=1, **kwargs)
+
+
 def format_progress(done: float, total: float | None, speed: float | None, eta: float | None) -> str:
     size = _human(done) + (f" / ~{_human(total)}" if total else "")
     rate = f"{_human(speed)}/s" if speed else "--"
@@ -124,11 +132,8 @@ def run_ytdlp(args: list[str], watch_dir: Path, label: str) -> None:
         f"%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s",
         "--socket-timeout", "30", "--retries", "10", "--fragment-retries", "10", "--continue",
     ] + args
-    kwargs = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
-              else {"start_new_session": True})
     print(label)
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                            encoding="utf-8", errors="replace", bufsize=1, **kwargs)
+    proc = spawn(cmd)
     lines: queue.Queue = queue.Queue()
 
     def reader():
@@ -229,9 +234,20 @@ def download_checked(args: list[str], folder: Path, stem: str, label: str,
 
 # ---------------------------------------------------------------- info + files
 
+def source_args(url: str) -> list[str]:
+    """yt-dlp arguments naming the source: a URL, or a saved yt-dlp .info.json file."""
+    if url.lower().endswith(".json") and Path(url).is_file():
+        return ["--load-info-json", url]
+    return [url]
+
+
+def is_youtube(info: dict) -> bool:
+    return str(info.get("extractor_key") or info.get("extractor") or "").lower().startswith("youtube")
+
+
 def get_info(url: str) -> dict:
     """Metadata for the format yt-dlp would pick (no download)."""
-    cmd = ytdlp_base() + ["-J", "-f", FORMAT, "-S", FORMAT_SORT, url]
+    cmd = ytdlp_base() + ["-J", "-f", FORMAT, "-S", FORMAT_SORT] + source_args(url)
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
                               errors="replace", timeout=180)
@@ -262,7 +278,7 @@ def finished_file(folder: Path, stem: str) -> Path:
 
 def download_whole(url: str, folder: Path, info: dict, connections: int) -> Path:
     return download_checked(["-f", info["format_id"], "-N", str(connections),
-                             "--merge-output-format", "mp4", url],
+                             "--merge-output-format", "mp4"] + source_args(url),
                             folder, "source",
                             f"Downloading the whole VOD ({connections} parallel connections)...",
                             info.get("duration"))
@@ -397,7 +413,8 @@ def to_mp4(src: Path, out: Path) -> None:
 # ---------------------------------------------------------------- the two methods
 
 def fetch_fast(url: str, job: Path, start: float | None, end: float | None,
-               connections: int = CONNECTIONS, keep_source: bool = False) -> tuple[str, float]:
+               connections: int = CONNECTIONS, keep_source: bool = False,
+               full_download: bool = False) -> tuple[str, float]:
     """Download (part of) a VOD into job/video.mp4. Returns (title, VOD time of video.mp4's first frame)."""
     print("Reading VOD info...")
     info = get_info(url)
@@ -418,9 +435,18 @@ def fetch_fast(url: str, job: Path, start: float | None, end: float | None,
         return title, 0.0
 
     start = start or 0.0
+    if is_youtube(info) and not full_download:
+        # YouTube: download the section as parallel pieces and join them (no whole-VOD download).
+        from . import sections
+        stop = end if end is not None else duration
+        if stop is not None:
+            offset = sections.fetch_youtube_section(info, start, stop, work, out, connections)
+            shutil.rmtree(work, ignore_errors=True)
+            return title, offset
+        print("  (VOD length unknown - downloading the whole VOD, then cutting)")
     hls = None
     single_hls = not info.get("requested_formats") and str(info.get("protocol", "")).startswith("m3u8")
-    if single_hls and (duration is None or duration > PARTIAL_MIN_DURATION):
+    if single_hls and not full_download and (duration is None or duration > PARTIAL_MIN_DURATION):
         hls = read_hls(info["url"], info.get("http_headers"))
         if hls and hls["duration"] <= PARTIAL_MIN_DURATION:
             hls = None
@@ -448,7 +474,7 @@ def fetch_legacy(url: str, job: Path, start: float | None, end: float | None) ->
     title = info.get("title") or url
     run_ytdlp(["-f", info["format_id"], "--merge-output-format", "mp4",
                "--download-sections", f"*{start or 0:.3f}-{end if end is not None else 'inf'}",
-               "-o", str(job / "video.%(ext)s"), url],
+               "-o", str(job / "video.%(ext)s")] + source_args(url),
               job, "Downloading the section with yt-dlp --download-sections (legacy method)...")
     found = finished_file(job, "video")
     if found.name != "video.mp4":

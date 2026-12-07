@@ -40,7 +40,10 @@ def build_parser() -> argparse.ArgumentParser:
                         "switches to the fast method if it stalls")
     f.set_defaults(method="fast")
     f.add_argument("-N", "--connections", type=int, default=8,
-                   help="parallel download connections (default: 8)")
+                   help="parallel downloads: connections, or YouTube section pieces (default: 8)")
+    f.add_argument("--full-download", action="store_true",
+                   help="download the whole VOD and cut the section locally (any site), instead of "
+                        "YouTube parallel pieces / Twitch-Kick segment download")
     f.add_argument("--keep-source", action="store_true",
                    help="keep the full downloaded VOD (full_vod.mp4) after cutting a section")
 
@@ -80,7 +83,8 @@ def main(argv: list[str] | None = None) -> int:
             start = parse_ts(args.start, "--start") if args.start else None
             end = parse_ts(args.end, "--end") if args.end else None
             cmd_fetch(args.source, start, end, args.job, args.model, args.language,
-                      args.method, max(1, args.connections), args.keep_source, args.vad)
+                      args.method, max(1, args.connections), args.keep_source, args.vad,
+                      args.full_download)
         elif args.command == "cut":
             from cliplib.cut import cmd_cut
             from cliplib.layouts import resolve_layout

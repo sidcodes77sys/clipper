@@ -109,35 +109,59 @@ python clipper.py fetch "<same URL>" --job <job_id> --model large-v3-turbo --no-
 ### How downloading works
 
 By default (`--fast-section`) fetch picks **720p, preferring 30 fps** (720p60 only if there's no 720p30;
-H.264/AAC when available) and downloads with **8 parallel connections** using yt-dlp's own downloader:
+H.264/AAC when available). What happens with `--start/--end` depends on the site:
 
-- **VOD up to 3 hours**: the whole VOD is downloaded, then the section is cut out locally with
-  FFmpeg stream copy (no re-encode, a few seconds).
-- **VOD over 3 hours** (Twitch/Kick serve VODs as HLS segments): only the segments that cover your
-  section are downloaded, then cut the same way. If a site doesn't allow that, it falls back to
-  downloading the whole VOD.
-- `-N 16` changes the number of parallel connections; `--keep-source` keeps the full download
-  (`full_vod.mp4` in the job folder) so you can cut other sections from it later with
-  `python clipper.py fetch jobs\<job_id>\full_vod.mp4 --start ... --end ...`.
+| site | what fetch downloads |
+|---|---|
+| **YouTube** | only the section, as **8 pieces downloaded at the same time**, then joined (below) |
+| **Twitch / Kick**, VOD over 3 hours | only the stream segments covering the section (8 parallel connections), then cut locally without re-encoding |
+| **Twitch / Kick**, VOD up to 3 hours, and other sites | the whole VOD (8 parallel connections), then the section is cut out locally without re-encoding |
 
-While downloading you see one progress line:
+Without `--start/--end` the whole VOD is downloaded with 8 parallel connections.
+
+**YouTube sections in detail.** The section is split into up to 8 ~equal pieces (at least 30 s each),
+and each piece runs 2 s into the next one. All pieces download at once with yt-dlp
+`--download-sections`, each in its own process, all in the same format. Then they are joined:
+
+- the 2 s overlaps are decoded in both neighbouring pieces and matched frame by frame (and audio
+  sample by sample), so fetch knows exactly where each piece starts - and corrects it if a piece
+  didn't start where it was asked to;
+- each piece is trimmed on an exact frame boundary and the pieces are joined with one re-encode
+  (H.264 CRF 18, near-lossless), so there are no repeated or missing frames and the audio stays in
+  sync across every join.
+
+The join re-encodes the section once on your CPU (`-preset veryfast`), which takes a few minutes
+for a long section, depending on your laptop. That avoids pulling a 10+ GB 6-hour VOD, and the
+clips are re-encoded by `cut` anyway.
+
+Options:
+
+- `-N 4` uses fewer pieces/connections (default 8); `-N 16` more.
+- `--full-download` downloads the whole VOD and cuts the section locally, on any site (the old
+  behaviour for YouTube; also skips the Twitch/Kick segment download).
+- `--keep-source` keeps a full download (`full_vod.mp4` in the job folder) so you can cut other
+  sections from it later with `python clipper.py fetch jobs\<job_id>\full_vod.mp4 --start ... --end ...`.
+
+While downloading you see one progress line (for YouTube pieces, with how many are done):
 
 ```
-  412.3 MB / ~1.9 GB   23.4 MB/s   ETA 00:01:05
+  pieces 3/8 done  412.3 MB / ~1.9 GB   23.4 MB/s   ETA 00:01:05
 ```
 
 **Stall check:** if no data arrives for 60 seconds, the download is stopped and started again
-(up to 3 attempts). A download that comes out shorter than the VOD/section is retried the same way
-and never used.
+(up to 3 attempts). For YouTube pieces the check is per piece: a piece with no progress for
+45 seconds is killed and restarted on its own (up to 3 tries) while the others keep going.
+A download or piece that comes out shorter than it should is retried the same way and never used.
 
-`--legacy-section` uses the old method instead (yt-dlp `--download-sections`, where FFmpeg pulls
-the stream over a single connection - slow, about 1-2x real time). If it stalls, fetch switches to
-the fast method automatically.
+`--legacy-section` uses the old method instead (yt-dlp `--download-sections` for the whole section,
+where FFmpeg pulls the stream over a single connection - slow, about 1-2x real time). If it stalls,
+fetch switches to the fast method automatically.
 
-**Timestamps.** A cut without re-encoding has to start on a keyframe, so `video.mp4` begins on the
-keyframe just before `--start` (usually 0-2 s earlier). fetch records that exact time, and **all
-times stay VOD times** (what you see on Twitch/YouTube): `transcript.txt`, `words.json`,
-`moments.json` and `frame --at` all use the same clock, even if you only downloaded a section.
+**Timestamps.** `video.mp4` begins at a known VOD time, saved as `offset` in `job.json`: for a cut
+without re-encoding that's the keyframe just before `--start` (usually 0-2 s earlier); for YouTube
+pieces it's the frame at `--start` (within one frame). Either way **all times stay VOD times**
+(what you see on Twitch/YouTube): `transcript.txt`, `words.json`, `moments.json` and `frame --at`
+all use the same clock, even if you only downloaded a section.
 
 It creates `jobs/<job_id>/`:
 
@@ -313,12 +337,14 @@ end, is shown at least briefly.
 | `Moment #1 starts at ..., outside the downloaded video` | times must be inside the section you fetched; copy them from `transcript.txt` |
 | `The facecam box ... does not fit` | re-measure with the `frame` command |
 | `Could not read the VOD` / `yt-dlp failed` | check the URL; `python -m pip install -U yt-dlp`; sub-only VODs need you to be logged in and are not supported |
+| `Piece 3 (...) failed 3 times` (YouTube) | connection or YouTube throttling; run the same command again, try `-N 4`, or use `--full-download` |
 | `No download progress for 60 s ... Gave up after 3 attempts` | connection problem; run the same command again. If one method keeps failing, try the other (`--legacy-section`), or `-N 4` |
 
 ## Development
 
-Tests use a generated test-pattern video, a fake transcript and a local HLS server (which also
-simulates a stalled segment), so they need FFmpeg but no internet:
+Tests use generated test videos, a fake transcript, a local HLS server and a local server that
+plays YouTube (separate video/audio, Range requests), including simulated stalls, so they need
+FFmpeg but no internet:
 
 ```bash
 python -m pip install pytest
@@ -330,5 +356,6 @@ python -m pytest -q
 
 Code layout: `clipper.py` (command line) and `cliplib/` with `fetch.py` (fetch command + faster-whisper),
 `download.py` (yt-dlp downloads, progress, stall check, keyframe-exact stream-copy cuts),
+`sections.py` (YouTube parallel pieces: download, overlap matching, exact join),
 `captions.py` (.ass hook + word captions), `layouts.py` (presets and FFmpeg filter graphs),
 `cut.py` (rendering), `review.py` (editable caption files), `check.py` (words/gaps per moment), `frame.py` (still frame + grid), `util.py` (timestamps, FFmpeg helpers).

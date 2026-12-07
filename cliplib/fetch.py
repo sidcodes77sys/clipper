@@ -135,15 +135,16 @@ def new_job_id(title: str) -> str:
 def cmd_fetch(source: str, start: float | None, end: float | None, job: str | None,
               model: str, language: str | None, method: str = "fast",
               connections: int = download.CONNECTIONS, keep_source: bool = False,
-              vad: bool = True) -> Path:
+              vad: bool = True, full_download: bool = False) -> Path:
     require_tool("ffmpeg")
     require_tool("ffprobe")
     if start is not None and end is not None and end <= start:
         raise ClipperError(f"--end ({fmt_ts(end)}) must be after --start ({fmt_ts(start)}).")
 
     local = Path(source)
-    is_local = local.is_file()
-    if not is_local and not source.lower().startswith(("http://", "https://")):
+    is_local = local.is_file() and not source.lower().endswith(".json")   # .info.json -> yt-dlp
+    if (not is_local and not source.lower().startswith(("http://", "https://"))
+            and not (local.is_file() and source.lower().endswith(".json"))):
         raise ClipperError(f"'{source}' is not a URL (http/https) or an existing video file.")
 
     job_id = job or new_job_id(local.stem if is_local else "vod")
@@ -167,12 +168,14 @@ def cmd_fetch(source: str, start: float | None, end: float | None, job: str | No
             print(f"  ! Legacy section download stalled ({e}) Switching to the fast method...")
             for p in d.glob("video.*"):
                 p.unlink()
-            title, offset = download.fetch_fast(source, d, start, end, connections, keep_source)
+            title, offset = download.fetch_fast(source, d, start, end, connections, keep_source,
+                                                full_download)
     else:
-        title, offset = download.fetch_fast(source, d, start, end, connections, keep_source)
+        title, offset = download.fetch_fast(source, d, start, end, connections, keep_source,
+                                            full_download)
     if section and offset != (start or 0.0):
         print(f"Video starts at VOD time {fmt_ts(offset, ms=True)} "
-              "(cut on the keyframe just before --start; all times stay VOD times).")
+              "(the frame at/just before --start; all times stay VOD times).")
 
     info = probe(d / "video.mp4")
     meta = {"job_id": job_id, "source": source, "title": title, "offset": offset,
