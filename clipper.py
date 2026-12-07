@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """clipper - turn streamer VODs into vertical 9:16 clips with hooks and captions.
 
-  python clipper.py fetch <VOD_URL or video file> [--start HH:MM:SS --end HH:MM:SS]
+  python clipper.py fetch <VOD_URL or video file> [--start HH:MM:SS --end HH:MM:SS] [--legacy-section]
   python clipper.py cut   <job_id> --layout full|facecam|<preset> [--preset NAME] [--only N]
   python clipper.py frame <job_id> --at HH:MM:SS
 """
@@ -25,6 +25,18 @@ def build_parser() -> argparse.ArgumentParser:
     f.add_argument("--job", help="job folder name (default: date_time_name)")
     f.add_argument("--model", default="small", help="Whisper model (default: small)")
     f.add_argument("--language", help="force a language code, e.g. en (default: auto-detect)")
+    m = f.add_mutually_exclusive_group()
+    m.add_argument("--fast-section", dest="method", action="store_const", const="fast",
+                   help="(default) download with 8 parallel connections, then cut the section "
+                        "locally without re-encoding")
+    m.add_argument("--legacy-section", dest="method", action="store_const", const="legacy",
+                   help="old method: yt-dlp --download-sections (one slow connection); "
+                        "switches to the fast method if it stalls")
+    f.set_defaults(method="fast")
+    f.add_argument("-N", "--connections", type=int, default=8,
+                   help="parallel download connections (default: 8)")
+    f.add_argument("--keep-source", action="store_true",
+                   help="keep the full downloaded VOD (full_vod.mp4) after cutting a section")
 
     c = sub.add_parser("cut", help="render the moments in moments.json as vertical clips")
     c.add_argument("job_id")
@@ -52,7 +64,8 @@ def main(argv: list[str] | None = None) -> int:
             from cliplib.fetch import cmd_fetch
             start = parse_ts(args.start, "--start") if args.start else None
             end = parse_ts(args.end, "--end") if args.end else None
-            cmd_fetch(args.source, start, end, args.job, args.model, args.language)
+            cmd_fetch(args.source, start, end, args.job, args.model, args.language,
+                      args.method, max(1, args.connections), args.keep_source)
         elif args.command == "cut":
             from cliplib.cut import cmd_cut
             from cliplib.layouts import resolve_layout

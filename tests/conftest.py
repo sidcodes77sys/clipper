@@ -16,7 +16,9 @@ def make_video(path: Path, source: str, seconds: int = 40) -> Path:
         ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
          "-f", "lavfi", "-i", f"{source}{':' if '=' in source else '='}size=1280x720:rate=30:duration={seconds}",
          "-f", "lavfi", "-i", f"sine=frequency=440:duration={seconds}",
-         "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+         # keyframe every 2 s, like Twitch/Kick VODs
+         "-c:v", "libx264", "-preset", "ultrafast", "-g", "60", "-keyint_min", "60",
+         "-sc_threshold", "0", "-pix_fmt", "yuv420p",
          "-c:a", "aac", "-shortest", str(path)],
         check=True,
     )

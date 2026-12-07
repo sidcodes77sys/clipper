@@ -77,24 +77,55 @@ Next time, just `cd clipper` and run `.venv\Scripts\activate` before using it.
 python clipper.py fetch "https://www.twitch.tv/videos/1234567890" --start 01:20:00 --end 01:50:00
 ```
 
-- `--start` / `--end` (HH:MM:SS) download only that part of the VOD. Strongly recommended: a 30-minute
+- `--start` / `--end` (HH:MM:SS) keep only that part of the VOD. Strongly recommended: a 30-minute
   section transcribes in roughly 5-15 minutes on a laptop CPU; a whole 6-hour VOD takes hours.
 - Leave them out to grab the whole VOD.
 - `--job kai_dec07` names the job folder (default: date + time, e.g. `20261207_153012_vod`).
-- You can also pass a video file that's already on your PC instead of a URL.
+- You can also pass a video file that's already on your PC instead of a URL. With `--start/--end`
+  the section is cut out of it without re-encoding (takes seconds).
 - `--language en` skips language detection; `--model medium` is more accurate but slower.
+
+### How downloading works
+
+By default (`--fast-section`) fetch picks **720p, preferring 30 fps** (720p60 only if there's no 720p30;
+H.264/AAC when available) and downloads with **8 parallel connections** using yt-dlp's own downloader:
+
+- **VOD up to 3 hours**: the whole VOD is downloaded, then the section is cut out locally with
+  FFmpeg stream copy (no re-encode, a few seconds).
+- **VOD over 3 hours** (Twitch/Kick serve VODs as HLS segments): only the segments that cover your
+  section are downloaded, then cut the same way. If a site doesn't allow that, it falls back to
+  downloading the whole VOD.
+- `-N 16` changes the number of parallel connections; `--keep-source` keeps the full download
+  (`full_vod.mp4` in the job folder) so you can cut other sections from it later with
+  `python clipper.py fetch jobs\<job_id>\full_vod.mp4 --start ... --end ...`.
+
+While downloading you see one progress line:
+
+```
+  412.3 MB / ~1.9 GB   23.4 MB/s   ETA 00:01:05
+```
+
+**Stall check:** if no data arrives for 60 seconds, the download is stopped and started again
+(up to 3 attempts). A download that comes out shorter than the VOD/section is retried the same way
+and never used.
+
+`--legacy-section` uses the old method instead (yt-dlp `--download-sections`, where FFmpeg pulls
+the stream over a single connection - slow, about 1-2x real time). If it stalls, fetch switches to
+the fast method automatically.
+
+**Timestamps.** A cut without re-encoding has to start on a keyframe, so `video.mp4` begins on the
+keyframe just before `--start` (usually 0-2 s earlier). fetch records that exact time, and **all
+times stay VOD times** (what you see on Twitch/YouTube): `transcript.txt`, `words.json`,
+`moments.json` and `frame --at` all use the same clock, even if you only downloaded a section.
 
 It creates `jobs/<job_id>/`:
 
 | file | what |
 |---|---|
 | `video.mp4` | the video (720p max) |
-| `words.json` | every word with start/end time in seconds |
+| `words.json` | every word with start/end time in seconds (VOD time) |
 | `transcript.txt` | one line per ~10 s, like `[01:20:31] no way he just did that...` |
-| `job.json` | source URL, title, and the section offset |
-
-**All times are VOD times** (what you see on Twitch/YouTube), even if you only downloaded a section.
-`transcript.txt`, `moments.json` and `frame --at` all use the same clock.
+| `job.json` | source URL, title, and `offset` = VOD time of the first frame of `video.mp4` |
 
 If transcription fails (e.g. no internet for the model download), the video is kept. Re-run the same
 command with `--job <job_id>` to redo only the transcription.
@@ -199,11 +230,13 @@ Output:
 | `moments.json not found` | save Claude's answer as `jobs/<job_id>/moments.json` |
 | `Moment #1 starts at ..., outside the downloaded video` | times must be inside the section you fetched; copy them from `transcript.txt` |
 | `The facecam box ... does not fit` | re-measure with the `frame` command |
-| `Download failed` | check the URL; `python -m pip install -U yt-dlp`; sub-only VODs need you to be logged in and are not supported |
+| `Could not read the VOD` / `yt-dlp failed` | check the URL; `python -m pip install -U yt-dlp`; sub-only VODs need you to be logged in and are not supported |
+| `No download progress for 60 s ... Gave up after 3 attempts` | connection problem; run the same command again. If one method keeps failing, try the other (`--legacy-section`), or `-N 4` |
 
 ## Development
 
-Tests use a generated test-pattern video and a fake transcript, so they need FFmpeg but no internet:
+Tests use a generated test-pattern video, a fake transcript and a local HLS server (which also
+simulates a stalled segment), so they need FFmpeg but no internet:
 
 ```bash
 python -m pip install pytest
@@ -213,6 +246,7 @@ python -m pip install pytest
 python -m pytest -q
 ```
 
-Code layout: `clipper.py` (command line) and `cliplib/` with `fetch.py` (yt-dlp + faster-whisper),
+Code layout: `clipper.py` (command line) and `cliplib/` with `fetch.py` (fetch command + faster-whisper),
+`download.py` (yt-dlp downloads, progress, stall check, keyframe-exact stream-copy cuts),
 `captions.py` (.ass hook + word captions), `layouts.py` (presets and FFmpeg filter graphs),
 `cut.py` (rendering), `frame.py` (still frame + grid), `util.py` (timestamps, FFmpeg helpers).

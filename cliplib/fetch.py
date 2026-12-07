@@ -7,6 +7,7 @@ import shutil
 import sys
 from pathlib import Path
 
+from . import download
 from .util import JOBS_DIR, ClipperError, fmt_ts, probe, require_tool, run, slugify
 
 CHUNK_SECONDS = 10.0
@@ -14,59 +15,21 @@ CHUNK_SECONDS = 10.0
 
 # ---------------------------------------------------------------- download
 
-def download(url: str, dest: Path, start: float | None, end: float | None) -> str:
-    """Download `url` to dest/video.mp4 with yt-dlp (<=720p). Returns the video title."""
-    try:
-        import yt_dlp
-        from yt_dlp.utils import download_range_func
-    except ImportError:
-        raise ClipperError("yt-dlp is not installed. Run:  pip install -r requirements.txt")
-
-    opts = {
-        "outtmpl": str(dest / "video.%(ext)s"),
-        "format": "bv*+ba/b",
-        # Prefer the best stream up to 720p, H.264 + AAC in MP4 (plays everywhere, fast to decode).
-        "format_sort": ["res:720", "vcodec:h264", "acodec:aac", "ext:mp4:m4a"],
-        "merge_output_format": "mp4",
-        "postprocessors": [{"key": "FFmpegVideoRemuxer", "preferedformat": "mp4"}],
-        "noplaylist": True,
-        "quiet": False,
-        "no_warnings": False,
-    }
-    if start is not None or end is not None:
-        opts["download_ranges"] = download_range_func(None, [(start or 0.0, end or float("inf"))])
-
-    try:
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(url, download=True)
-    except yt_dlp.utils.DownloadError as e:
-        raise ClipperError(
-            f"Download failed: {e}\n"
-            "Check the URL, and try updating yt-dlp:  pip install -U yt-dlp"
-        )
+def copy_local(src: Path, dest: Path, start: float | None, end: float | None) -> tuple[str, float]:
+    """Use a video file that is already on disk (optionally just a section of it, cut without
+    re-encoding). Returns (title, time in `src` where video.mp4 begins)."""
     out = dest / "video.mp4"
-    if not out.exists():
-        others = [p.name for p in dest.glob("video.*")]
-        raise ClipperError(f"yt-dlp finished but {out} is missing (found: {others or 'nothing'}).")
-    return (info or {}).get("title") or url
-
-
-def copy_local(src: Path, dest: Path, start: float | None, end: float | None) -> str:
-    """Use a video file that is already on disk (optionally just a section of it)."""
-    out = dest / "video.mp4"
-    if start is None and end is None and src.suffix.lower() == ".mp4":
-        shutil.copyfile(src, out)
-    else:
-        cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"]
-        if start is not None:
-            cmd += ["-ss", f"{start:.3f}"]
-        cmd += ["-i", str(src)]
-        if end is not None:
-            cmd += ["-t", f"{end - (start or 0.0):.3f}"]
-        cmd += ["-map", "0:v:0", "-map", "0:a:0?", "-c:v", "libx264", "-preset", "veryfast",
-                "-crf", "20", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", str(out)]
-        run(cmd, f"Copying {src.name}")
-    return src.stem
+    if start is None and end is None:
+        if src.suffix.lower() == ".mp4":
+            shutil.copyfile(src, out)
+        else:
+            run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(src), "-map", "0:v:0",
+                 "-map", "0:a:0?", "-c", "copy", "-movflags", "+faststart", str(out)], f"Copying {src.name}")
+        return src.stem, 0.0
+    length = probe(src)["duration"]
+    if start is not None and start >= length:
+        raise ClipperError(f"--start {fmt_ts(start)} is past the end of {src.name} ({fmt_ts(length)}).")
+    return src.stem, download.cut_copy(src, out, 0.0, start or 0.0, end)
 
 
 # ---------------------------------------------------------------- transcription
@@ -129,7 +92,8 @@ def new_job_id(title: str) -> str:
 
 
 def cmd_fetch(source: str, start: float | None, end: float | None, job: str | None,
-              model: str, language: str | None) -> Path:
+              model: str, language: str | None, method: str = "fast",
+              connections: int = download.CONNECTIONS, keep_source: bool = False) -> Path:
     require_tool("ffmpeg")
     require_tool("ffprobe")
     if start is not None and end is not None and end <= start:
@@ -145,22 +109,28 @@ def cmd_fetch(source: str, start: float | None, end: float | None, job: str | No
     d.mkdir(parents=True, exist_ok=True)
     print(f"Job: {job_id}\nFolder: {d}")
 
-    offset = start or 0.0
+    section = start is not None or end is not None
     if (d / "video.mp4").exists() and (d / "job.json").exists():
         # Re-running fetch on an existing job only redoes the transcription.
         print("video.mp4 already downloaded for this job - skipping download.")
         old = json.loads((d / "job.json").read_text(encoding="utf-8"))
         title, offset = old.get("title", source), float(old.get("offset", 0.0))
     elif is_local:
-        print(f"Using local file {local}")
-        title = copy_local(local, d, start, end)
+        print(f"Using local file {local}" + (" (cutting the section without re-encoding)" if section else ""))
+        title, offset = copy_local(local, d, start, end)
+    elif method == "legacy" and section:
+        try:
+            title, offset = download.fetch_legacy(source, d, start, end)
+        except download.Stalled as e:
+            print(f"  ! Legacy section download stalled ({e}) Switching to the fast method...")
+            for p in d.glob("video.*"):
+                p.unlink()
+            title, offset = download.fetch_fast(source, d, start, end, connections, keep_source)
     else:
-        if start is not None or end is not None:
-            what = f"section {fmt_ts(start or 0)}-{fmt_ts(end) if end else 'end'}"
-        else:
-            what = "full VOD"
-        print(f"Downloading {what} with yt-dlp (<=720p)...")
-        title = download(source, d, start, end)
+        title, offset = download.fetch_fast(source, d, start, end, connections, keep_source)
+    if section and offset != (start or 0.0):
+        print(f"Video starts at VOD time {fmt_ts(offset, ms=True)} "
+              "(cut on the keyframe just before --start; all times stay VOD times).")
 
     info = probe(d / "video.mp4")
     meta = {"job_id": job_id, "source": source, "title": title, "offset": offset,
