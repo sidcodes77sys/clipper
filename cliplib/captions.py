@@ -68,6 +68,7 @@ def group_words(words: list[dict]) -> list[list[dict]]:
             chars = sum(len(x["word"]) + 1 for x in cur) + len(w["word"])
             sentence_end = prev["word"][-1:] in ".?!"
             if (len(cur) >= MAX_WORDS
+                    or w.get("cut")                      # never show words from both sides of a jump cut
                     or w["start"] - prev["end"] > MAX_GAP
                     or (sentence_end and len(cur) >= 2)
                     or (chars > MAX_CHARS and len(cur) >= 2)):
@@ -91,7 +92,7 @@ def clean_words(words: list[dict], duration: float) -> list[dict]:
     for w in words:
         start = min(max(float(w["start"]), prev_start, 0.0), max(0.0, duration - 0.01))
         end = min(max(float(w["end"]), start), duration)
-        out.append({"word": w["word"], "start": start, "end": end})
+        out.append({"word": w["word"], "start": start, "end": end, "cut": bool(w.get("cut"))})
         prev_start = start
     return out
 

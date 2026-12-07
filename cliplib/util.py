@@ -106,9 +106,19 @@ def probe(path: Path) -> dict:
     if video is None:
         raise ClipperError(f"{path} has no video stream.")
     duration = float(info.get("format", {}).get("duration") or video.get("duration") or 0)
+    fps = 30.0
+    for key in ("avg_frame_rate", "r_frame_rate"):
+        num, _, den = str(video.get(key, "0/0")).partition("/")
+        try:
+            if float(den or 1) and 1 <= float(num) / float(den or 1) <= 240:
+                fps = float(num) / float(den or 1)
+                break
+        except ValueError:
+            pass
     return {
         "width": int(video["width"]),
         "height": int(video["height"]),
+        "fps": fps,
         "duration": duration,
         "has_audio": any(s.get("codec_type") == "audio" for s in info["streams"]),
     }

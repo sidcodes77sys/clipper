@@ -5,8 +5,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from .captions import build_ass, clip_words, missing_caption_words
-from .cut import load_moments
+from .captions import build_ass, missing_caption_words
+from .cut import describe_segments, load_moments
+from .timeline import Timeline
 from .util import ClipperError, fmt_ts, load_job_meta
 
 GAP_REPORT = 3.0
@@ -25,14 +26,19 @@ def find_gaps(words: list[dict], start: float, end: float, min_gap: float = GAP_
 
 
 def check_moment(all_words: list[dict], m: dict) -> dict:
-    start, end = m["start"], m["end"]
-    rel = clip_words(all_words, start, end)
-    inside = [w for w in all_words
-              if float(w["start"]) < end and max(float(w["end"]), float(w["start"])) >= start]
-    gaps = find_gaps([{"start": max(start, float(w["start"])), "end": float(w["end"])} for w in inside],
-                     start, end)
-    missing = missing_caption_words(rel, build_ass(m["hook"], rel, end - start))
-    return {"words": len(rel), "gaps": gaps, "missing_in_captions": missing}
+    """Words and gaps for a moment, part by part (VOD times), and whether captions would show
+    every word (built exactly as cut builds them)."""
+    segs = m.get("segments") or [(m["start"], m["end"])]
+    tl = Timeline(segs)
+    gaps = []
+    for start, end in segs:
+        inside = [w for w in all_words
+                  if float(w["start"]) < end and max(float(w["end"]), float(w["start"])) >= start]
+        gaps += find_gaps([{"start": max(start, float(w["start"])), "end": float(w["end"])} for w in inside],
+                          start, end)
+    rel = tl.words(all_words)
+    missing = missing_caption_words(rel, build_ass(m["hook"], rel, tl.duration))
+    return {"words": len(rel), "gaps": gaps, "missing_in_captions": missing, "length": tl.duration}
 
 
 def cmd_check(job: Path) -> list[dict]:
@@ -56,16 +62,18 @@ def cmd_check(job: Path) -> list[dict]:
     for m in moments:
         r = check_moment(all_words, m)
         results.append(r)
-        length = m["end"] - m["start"]
+        length = r["length"]
         rate = r["words"] / length if length else 0
-        print(f"#{m['index']:02d} {fmt_ts(m['start'])}-{fmt_ts(m['end'])} ({length:.0f}s)  {m['hook'][:50]}")
+        segs = m.get("segments") or [(m["start"], m["end"])]
+        parts = f", {len(segs)} parts" if len(segs) > 1 else ""
+        print(f"#{m['index']:02d} {describe_segments(segs)} ({length:.0f}s{parts})  {m['hook'][:50]}")
         print(f"     words: {r['words']} ({rate:.1f}/s) in words.json")
         edited = job / "captions" / f"{m['index']:02d}.txt"
         if edited.exists():
             from .review import read_caption_file
-            n = len(clip_words(read_caption_file(edited, m, all_words), m["start"], m["end"]))
+            n = len(Timeline(segs).words(read_caption_file(edited, m, all_words)))
             print(f"     edited captions: captions/{edited.name} ({n} words) - cut uses this file")
-        if duration and (m["start"] < offset - 0.5 or m["end"] > offset + duration + 0.5):
+        if duration and any(a < offset - 0.5 or b > offset + duration + 0.5 for a, b in segs):
             print("     ! partly outside the downloaded video")
         if r["gaps"]:
             any_gaps = True

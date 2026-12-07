@@ -18,11 +18,13 @@ import re
 from pathlib import Path
 
 from .captions import clip_words
-from .cut import load_moments
-from .util import ClipperError, fmt_ts, parse_ts
+from .cut import describe_segments, load_moments
+from .timeline import Timeline
+from .util import ClipperError, parse_ts
 
 LINE_RE = re.compile(r"^\[([^\]]*)\]\s*(.*)$")
-HEADER_RE = re.compile(r"^#\s*moment\s+(\d+)\s+(\S+)-(\S+)")
+HEADER_RE = re.compile(r"^#\s*moment\s+(\d+)\s")
+SEG_RE = re.compile(r"(\d+:\d\d:\d\d(?:\.\d+)?)-(\d+:\d\d:\d\d(?:\.\d+)?)")
 MAX_WORD = 1.0        # longest a word is held when the next word is far away
 UNTIMED_STEP = 0.35   # spacing for untimed words after the last timed one
 
@@ -44,16 +46,32 @@ def caption_file(job: Path, index: int) -> Path:
 
 # ---------------------------------------------------------------- write
 
+def segments_of(moment: dict) -> list[tuple[float, float]]:
+    return moment.get("segments") or [(moment["start"], moment["end"])]
+
+
+def _seg_text(segs) -> str:
+    return " + ".join(f"{ts_cs(a)}-{ts_cs(b)}" for a, b in segs)
+
+
 def write_caption_file(path: Path, moment: dict, all_words: list[dict]) -> int:
-    words = _inside(all_words, moment["start"], moment["end"])
-    lines = [f"# moment {moment['index']:02d}  {ts_cs(moment['start'])}-{ts_cs(moment['end'])}  "
-             f"{moment['hook']}",
+    segs = segments_of(moment)
+    lines = [f"# moment {moment['index']:02d}  {_seg_text(segs)}  {moment['hook']}",
              "# Edit words, delete lines, or add lines like '[HH:MM:SS.ss] word'.",
              "# Lines without a timestamp are spread between the timed words around them.",
              "# Lines starting with # are ignored."]
-    lines += [f"[{ts_cs(float(w['start']))}] {w['word']}" for w in words]
+    count, seen = 0, set()
+    for k, (a, b) in enumerate(segs, 1):
+        if len(segs) > 1:
+            lines.append(f"# --- part {k}: {ts_cs(a)}-{ts_cs(b)}" + (" (after a jump cut)" if k > 1 else "") + " ---")
+        for w in _inside(all_words, a, b):
+            if id(w) in seen:
+                continue
+            seen.add(id(w))
+            lines.append(f"[{ts_cs(float(w['start']))}] {w['word']}")
+            count += 1
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return len(words)
+    return count
 
 
 def _inside(all_words: list[dict], start: float, end: float) -> list[dict]:
@@ -79,7 +97,7 @@ def cmd_captions(job: Path, force: bool = False, only: int | None = None) -> lis
             continue
         n = write_caption_file(path, m, all_words)
         written.append(path)
-        print(f"  {path.name}: {n} words  ({fmt_ts(m['start'])}-{fmt_ts(m['end'])})  {m['hook'][:50]}")
+        print(f"  {path.name}: {n} words  ({describe_segments(segments_of(m))})  {m['hook'][:50]}")
     if kept:
         print(f"Kept {len(kept)} existing file(s) you may have edited: "
               + ", ".join(p.name for p in kept) + "\n(use --force to overwrite them from words.json)")
@@ -93,7 +111,8 @@ def cmd_captions(job: Path, force: bool = False, only: int | None = None) -> lis
 
 def read_caption_file(path: Path, moment: dict, original: list[dict] | None = None) -> list[dict]:
     """Parse an edited caption file into words with VOD start/end times."""
-    start_m, end_m = moment["start"], moment["end"]
+    segs = segments_of(moment)
+    tl = Timeline(segs)
     entries: list[tuple[float | None, list[str], int]] = []   # (time or None, words, line number)
     try:
         text = path.read_text(encoding="utf-8-sig")
@@ -103,15 +122,13 @@ def read_caption_file(path: Path, moment: dict, original: list[dict] | None = No
         line = raw.strip()
         if not line or line.startswith("#"):
             hm = HEADER_RE.match(line)
-            if hm and moment is not None:
-                try:
-                    a, b = parse_ts(hm.group(2)), parse_ts(hm.group(3))
-                    if abs(a - start_m) > 0.05 or abs(b - end_m) > 0.05:
-                        print(f"    ! {path.name} was made for {fmt_ts(a)}-{fmt_ts(b)}, but moment "
-                              f"#{moment['index']} is now {fmt_ts(start_m)}-{fmt_ts(end_m)}. Words "
-                              "outside the moment are skipped; run 'captions --force' to remake it.")
-                except ClipperError:
-                    pass
+            if hm:
+                made = [(parse_ts(a), parse_ts(b)) for a, b in SEG_RE.findall(line.split("  ")[1] if "  " in line else line)]
+                if made and (len(made) != len(segs) or any(abs(x - y) > 0.05 for p, q in zip(made, segs)
+                                                           for x, y in zip(p, q))):
+                    print(f"    ! {path.name} was made for {describe_segments(made)}, but moment "
+                          f"#{moment['index']} is now {describe_segments(segs)}. Words outside the "
+                          "moment are skipped; run 'captions --force' to remake it.")
             continue
         m = LINE_RE.match(line)
         if m:
@@ -123,32 +140,36 @@ def read_caption_file(path: Path, moment: dict, original: list[dict] | None = No
         else:
             entries.append((None, line.split(), n))
 
-    # Timed lines must go forward in time (small overlaps from Whisper are fine).
+    # Work in clip time (segments joined back to back), so words between two timed lines are
+    # spread over what is actually shown, never into a part that is cut out.
+    clip_anchor: dict[int, float] = {}
     last = None
-    for t, _, n in entries:
+    for idx, (t, _, n) in enumerate(entries):
         if t is None:
             continue
-        if last is not None and t < last - 2.0:
-            raise ClipperError(f"{path.name} line {n}: {ts_cs(t)} is earlier than the line before it "
-                               f"({ts_cs(last)}). Keep the lines in time order.")
-        last = t if last is None else max(last, t)
+        c = tl.snap(t)
+        if tl.to_clip(t) is None and min(abs(t - x) for seg in segs for x in seg) > 1.0:
+            print(f"    ! {path.name} line {n}: {ts_cs(t)} is not inside the moment "
+                  f"({describe_segments(segs)}); shown at the nearest part.")
+        if last is not None and c < last - 2.0:
+            raise ClipperError(f"{path.name} line {n}: {ts_cs(t)} comes before the line above it in "
+                               "the clip. Keep the lines in time order.")
+        last = c if last is None else max(last, c)
+        clip_anchor[idx] = c
 
     # Flatten to tokens; anchor = first word of each timed line.
     tokens: list[dict] = []
-    for t, words, _ in entries:
+    for idx, (t, words, _) in enumerate(entries):
         for i, w in enumerate(words):
-            tokens.append({"word": w, "anchor": t if i == 0 else None})
+            tokens.append({"word": w, "anchor": t if i == 0 else None,
+                           "clip": clip_anchor.get(idx) if i == 0 else None})
     if not tokens:
         return []
     anchors = [i for i, tok in enumerate(tokens) if tok["anchor"] is not None]
-    times: list[float] = [0.0] * len(tokens)
-    for i in anchors:
-        times[i] = tokens[i]["anchor"]
-    # make anchors monotonic (Whisper's timestamps can step back a little)
+    times: list[float] = [0.0] * len(tokens)       # clip time
     prev = None
-    for i in anchors:
-        if prev is not None and times[i] < prev:
-            times[i] = prev
+    for i in anchors:   # monotonic (Whisper's timestamps can step back a little)
+        times[i] = tokens[i]["clip"] if prev is None else max(prev, tokens[i]["clip"])
         prev = times[i]
 
     def spread(lo_idx, hi_idx, t_lo, t_hi):
@@ -159,15 +180,15 @@ def read_caption_file(path: Path, moment: dict, original: list[dict] | None = No
 
     first = anchors[0] if anchors else len(tokens)
     if first > 0:   # untimed words before the first timed one (or no timestamps at all)
-        t_hi = times[first] if anchors else end_m
-        spread(0, first, min(start_m, t_hi), t_hi)
+        t_hi = times[first] if anchors else tl.duration
+        spread(0, first, 0.0, t_hi)
     for a, b in zip(anchors, anchors[1:]):
         spread(a, b, times[a], times[b])
     if anchors:   # after the last timed line
         a = anchors[-1]
         count = len(tokens) - a
-        t_hi = min(end_m, times[a] + UNTIMED_STEP * count) if count > 1 else times[a]
         if count > 1:
+            t_hi = min(tl.duration, times[a] + UNTIMED_STEP * count)
             spread(a, len(tokens), times[a], max(t_hi, times[a] + 0.01 * count))
 
     # A timed line whose timestamp is a word's start in words.json keeps that word's end time
@@ -177,13 +198,22 @@ def read_caption_file(path: Path, moment: dict, original: list[dict] | None = No
         by_cs.setdefault(int(round(float(w["start"]) * 100)), float(w["end"]))
     out = []
     for i, tok in enumerate(tokens):
-        s = times[i]
+        c = times[i]
+        t = tok["anchor"]
+        near = t is not None and (tl.to_clip(t) is not None or
+                                  min(abs(t - x) for seg in segs for x in seg) <= 1.0)
+        if near and abs(c - tl.snap(t)) < 1e-6:
+            s_vod = t      # a timed word in (or just at the edge of) a part keeps its exact time
+        else:
+            s_vod = tl.to_vod(c)
+        seg_end = next((b for a, b in segs if a <= s_vod < b), max(b for _, b in segs))
         nxt = times[i + 1] if i + 1 < len(tokens) else None
         e = None
         if tok["anchor"] is not None:
             cs = int(round(tok["anchor"] * 100))
             e = next((by_cs[k] for k in (cs, cs - 1, cs + 1) if k in by_cs), None)
         if e is None:
-            e = min(nxt, s + MAX_WORD) if nxt is not None and nxt > s else s + min(MAX_WORD, 0.4)
-        out.append({"word": tok["word"], "start": round(s, 3), "end": round(max(e, s), 3)})
+            hold = min(nxt - c, MAX_WORD) if nxt is not None and nxt > c else min(MAX_WORD, 0.4)
+            e = min(seg_end, s_vod + hold)    # never runs over a jump cut
+        out.append({"word": tok["word"], "start": round(s_vod, 3), "end": round(max(e, s_vod), 3)})
     return out

@@ -54,6 +54,10 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--preset", help="preset to use with --layout facecam (default: 'default')")
     c.add_argument("--only", type=int, help="render only moment number N (1 = first)")
     c.add_argument("--font", default="Arial Black", help="font for hook and captions")
+    c.add_argument("--flash", action="store_true",
+                   help="2-frame white flash at each jump cut (default: plain hard cut)")
+    c.add_argument("--trim-silence", action="store_true",
+                   help="cut out pauses over 2.5 s with no words (keeps 0.4 s around words)")
 
     cp = sub.add_parser("captions", help="write editable caption files (captions/NN.txt) per moment")
     cp.add_argument("job_id")
@@ -90,7 +94,7 @@ def main(argv: list[str] | None = None) -> int:
             from cliplib.layouts import resolve_layout
             job = job_dir(args.job_id)
             preset = resolve_layout(args.layout, args.preset)
-            cmd_cut(job, preset, args.only, args.font)
+            cmd_cut(job, preset, args.only, args.font, args.flash, args.trim_silence)
         elif args.command == "captions":
             from cliplib.review import cmd_captions
             cmd_captions(job_dir(args.job_id), args.force, args.only)

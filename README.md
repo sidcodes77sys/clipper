@@ -202,6 +202,26 @@ Save Claude's answer as **`jobs/<job_id>/moments.json`**. Format (copy this):
 - `hook`: the text at the top of the clip. `title`: for the file name and `captions.txt` (defaults to the hook).
 - If you paste the whole reply including the ` ```json ` fence, that's fine too.
 
+### Jump cuts: a moment made of several parts
+
+Instead of `start`/`end`, a moment can have `"segments"`: a list of `[start, end]` parts of the
+VOD. They're rendered with the same layout and joined in that order into one clip with hard cuts
+(e.g. the setup, then skip the boring bit, then the payoff):
+
+```json
+[
+  {"segments": [["00:27:03", "00:27:16"], ["00:28:38", "00:29:00"]], "hook": "he really said that", "title": "The setup and the payoff"},
+  {"start": "01:05:10", "end": "01:05:44", "hook": "chat called it 5 minutes ago", "title": "The prediction"}
+]
+```
+
+- Parts must not overlap; each is `[start, end]` (or `{"start": ..., "end": ...}`). Normal
+  `start`/`end` moments work as before, and you can mix both kinds in one file.
+- Captions stay in sync: each part's words are moved to where that part lands in the clip, and a
+  caption line never runs across a cut.
+- Ask Claude for it, e.g. add to the prompt: *"If a moment has a boring stretch in the middle, use
+  `"segments": [["start","end"], ["start","end"]]` instead of start/end to cut it out."*
+
 ## Step 2b (optional) - review the captions
 
 Fix wrong words before rendering:
@@ -229,6 +249,19 @@ Open it in Notepad and:
   one timed line share the time until the next timed line the same way.
 - lines starting with `#` are ignored; keep the lines in time order.
 
+For a jump-cut moment the file covers all its parts, still in VOD time, with a line where each cut
+is (the times are moved to clip time only when rendering):
+
+```
+# moment 02  00:27:03.00-00:27:16.00 + 00:28:38.00-00:29:00.00  he really said that
+[00:27:03.40] so
+...
+# --- part 2: 00:28:38.00-00:29:00.00 (after a jump cut) ---
+[00:28:38.20] and
+```
+
+Untimed words are spread over the clip's time, so they never land in the cut-out stretch.
+
 `cut` uses `captions/NN.txt` when it exists (it says "from captions/01.txt (edited)"), otherwise
 `words.json` as before. Running `captions` again never overwrites files you've edited; use
 `--force` (all moments) or `--force --only 3` to regenerate from `words.json`. If you change a
@@ -255,6 +288,21 @@ Layouts:
 Other options: `--only 3` re-renders just moment #3; `--font "Impact"` changes the caption font
 (default Arial Black, which ships with Windows).
 
+Jump cuts:
+
+- `--flash`: a 2-frame white flash at each jump cut (only moments with several parts, or cut by
+  `--trim-silence`). Without it the cut is a plain hard cut.
+- `--trim-silence`: automatic jump cuts. Inside every moment, any stretch longer than 2.5 s with no
+  words is cut out, keeping 0.4 s before and after the words around it (silence at the very start or
+  end is trimmed to 0.4 s the same way). Shorter pauses stay. It prints e.g.
+  `trimmed 7.3s of silence`. Works with normal and multi-part moments, and uses your edited
+  `captions/NN.txt` words if there are any (so deleting game dialogue there makes that stretch
+  "silent" too).
+
+```bash
+python clipper.py cut 20261207_153012_vod --layout full --trim-silence --flash
+```
+
 Output:
 
 - `jobs/<job_id>/clips/01_<title>.mp4`, `02_...`: 1080x1920, H.264 (`-preset veryfast`), AAC audio.
@@ -278,6 +326,9 @@ stretch of more than 3 seconds with no words, and confirms that the captions inc
      gap 01:22:40.120 - 01:22:45.900  (5.8s with no words)
      captions: every word is included
 ```
+
+Jump-cut moments show all their parts, e.g. `#02 00:27:03-00:27:16 + 00:28:38-00:29:00 (35s, 2 parts)`;
+words and gaps are counted only inside the parts.
 
 - **A gap where the streamer is talking** means Whisper missed that speech. Re-transcribe with
   `--model large-v3-turbo` and/or `--no-vad` (command above), then `check` again - or type the
@@ -358,4 +409,4 @@ Code layout: `clipper.py` (command line) and `cliplib/` with `fetch.py` (fetch c
 `download.py` (yt-dlp downloads, progress, stall check, keyframe-exact stream-copy cuts),
 `sections.py` (YouTube parallel pieces: download, overlap matching, exact join),
 `captions.py` (.ass hook + word captions), `layouts.py` (presets and FFmpeg filter graphs),
-`cut.py` (rendering), `review.py` (editable caption files), `check.py` (words/gaps per moment), `frame.py` (still frame + grid), `util.py` (timestamps, FFmpeg helpers).
+`cut.py` (rendering), `timeline.py` (jump cuts: VOD time <-> clip time, silence trimming), `review.py` (editable caption files), `check.py` (words/gaps per moment), `frame.py` (still frame + grid), `util.py` (timestamps, FFmpeg helpers).
