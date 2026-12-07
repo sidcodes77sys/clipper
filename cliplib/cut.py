@@ -5,7 +5,7 @@ import json
 import re
 from pathlib import Path
 
-from .captions import build_ass, clip_words
+from .captions import build_ass, clip_words, missing_caption_words
 from .layouts import filter_graph
 from .util import ClipperError, fmt_ts, load_job_meta, parse_ts, probe, require_tool, run, slugify
 
@@ -53,7 +53,11 @@ def load_moments(path: Path) -> list[dict]:
 def render_clip(video: Path, out: Path, work: Path, preset: dict, src: dict,
                 start_in_file: float, duration: float, hook: str, words: list[dict], font: str) -> None:
     ass_name = out.stem + ".ass"
-    (work / ass_name).write_text(build_ass(hook, words, duration, font), encoding="utf-8")
+    ass = build_ass(hook, words, duration, font)
+    (work / ass_name).write_text(ass, encoding="utf-8")
+    missing = missing_caption_words(words, ass)
+    if missing:  # never expected; tell the user rather than silently losing words
+        print(f"    ! {len(missing)} word(s) from words.json are not in the captions: {' '.join(missing[:20])}")
     graph = filter_graph(preset, src["width"], src["height"], ass_name)
     cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
            "-ss", f"{start_in_file:.3f}", "-i", str(video.resolve()), "-t", f"{duration:.3f}",
@@ -109,6 +113,7 @@ def cmd_cut(job: Path, preset: dict, only: int | None = None, font: str = "Arial
         out = clips_dir / f"{m['index']:02d}_{slugify(m['title'] or m['hook'])}.mp4"
         print(f"  [{m['index']:02d}] {fmt_ts(start)}-{fmt_ts(end)} ({duration:.1f}s) -> {out.name}")
         words = clip_words(all_words, start, end)
+        print(f"       {len(words)} words in captions")
         render_clip(video, out, work, preset, src, start - offset, duration, m["hook"], words, font)
         outputs.append((m, out))
 

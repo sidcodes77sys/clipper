@@ -12,6 +12,11 @@ from .util import JOBS_DIR, ClipperError, fmt_ts, probe, require_tool, run, slug
 
 CHUNK_SECONDS = 10.0
 
+# Voice-activity filter: skips silence so Whisper doesn't hallucinate, but the default settings
+# also cut quiet or music-covered speech. These are gentler: lower threshold, only cut pauses of
+# 1 s+, and keep 0.4 s of padding around speech. --no-vad turns the filter off.
+VAD_PARAMETERS = {"threshold": 0.2, "min_silence_duration_ms": 1000, "speech_pad_ms": 400}
+
 
 # ---------------------------------------------------------------- download
 
@@ -34,7 +39,23 @@ def copy_local(src: Path, dest: Path, start: float | None, end: float | None) ->
 
 # ---------------------------------------------------------------- transcription
 
-def transcribe(video: Path, model_name: str = "small", language: str | None = None) -> list[dict]:
+def transcription_options(language: str | None = None, vad: bool = True) -> dict:
+    opts = {
+        "word_timestamps": True,
+        "language": language,
+        "beam_size": 5,
+        # Don't feed the previous text back in: with music/game audio behind the voice that makes
+        # Whisper skip stretches of speech or repeat itself.
+        "condition_on_previous_text": False,
+        "vad_filter": vad,
+    }
+    if vad:
+        opts["vad_parameters"] = dict(VAD_PARAMETERS)
+    return opts
+
+
+def transcribe(video: Path, model_name: str = "small", language: str | None = None,
+               vad: bool = True) -> list[dict]:
     """Return [{'word', 'start', 'end'}, ...] in seconds relative to the start of `video`."""
     try:
         from faster_whisper import WhisperModel
@@ -49,9 +70,7 @@ def transcribe(video: Path, model_name: str = "small", language: str | None = No
             f"Could not load Whisper model '{model_name}': {e}\n"
             "The first run needs internet to download it from huggingface.co."
         )
-    segments, info = model.transcribe(
-        str(video), word_timestamps=True, vad_filter=True, language=language, beam_size=5
-    )
+    segments, info = model.transcribe(str(video), **transcription_options(language, vad))
     total = getattr(info, "duration", 0) or 0
     print(f"Transcribing {fmt_ts(total)} of audio (language: {info.language}). This takes a while on CPU.")
     words: list[dict] = []
@@ -93,7 +112,8 @@ def new_job_id(title: str) -> str:
 
 def cmd_fetch(source: str, start: float | None, end: float | None, job: str | None,
               model: str, language: str | None, method: str = "fast",
-              connections: int = download.CONNECTIONS, keep_source: bool = False) -> Path:
+              connections: int = download.CONNECTIONS, keep_source: bool = False,
+              vad: bool = True) -> Path:
     require_tool("ffmpeg")
     require_tool("ffprobe")
     if start is not None and end is not None and end <= start:
@@ -139,7 +159,8 @@ def cmd_fetch(source: str, start: float | None, end: float | None, job: str | No
     print(f"Video saved: {info['width']}x{info['height']}, {fmt_ts(info['duration'])} long.")
 
     try:
-        words = transcribe(d / "video.mp4", model, language) if info["has_audio"] else []
+        print("Voice filter (VAD): " + ("on, gentle settings" if vad else "OFF (--no-vad)"))
+        words = transcribe(d / "video.mp4", model, language, vad) if info["has_audio"] else []
     except ClipperError as e:
         raise ClipperError(f"{e}\nThe video is saved. To retry only the transcription, run:\n"
                            f'  python clipper.py fetch "{source}" --job {job_id}')
@@ -147,6 +168,8 @@ def cmd_fetch(source: str, start: float | None, end: float | None, job: str | No
     for w in words:
         w["start"] = round(w["start"] + offset, 3)
         w["end"] = round(w["end"] + offset, 3)
+    meta["transcription"] = {"model": model, "language": language, "vad": vad, "words": len(words)}
+    (d / "job.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     (d / "words.json").write_text(json.dumps(words, indent=1, ensure_ascii=False), encoding="utf-8")
     lines = transcript_lines(words)
     (d / "transcript.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")

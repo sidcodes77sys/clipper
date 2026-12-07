@@ -83,7 +83,25 @@ python clipper.py fetch "https://www.twitch.tv/videos/1234567890" --start 01:20:
 - `--job kai_dec07` names the job folder (default: date + time, e.g. `20261207_153012_vod`).
 - You can also pass a video file that's already on your PC instead of a URL. With `--start/--end`
   the section is cut out of it without re-encoding (takes seconds).
-- `--language en` skips language detection; `--model medium` is more accurate but slower.
+- `--language en` skips language detection.
+- **`--model medium` is recommended for noisy streams** (game audio, music, loud alerts behind the
+  voice): it catches much more speech than `small`, but transcribes roughly 2-3x slower on CPU.
+- `--no-vad` turns the voice filter off (see below). Try it if speech is missing from the transcript.
+
+### Transcription settings
+
+- A voice-activity filter (VAD) skips silent stretches so Whisper doesn't invent text there. It's
+  tuned to be gentle (threshold 0.2, only pauses of 1 s+ are cut, 0.4 s padding around speech), so
+  quiet or music-covered talking is kept. `--no-vad` turns it off completely.
+- Whisper does not condition on the previous text (`condition_on_previous_text=False`), which stops
+  it skipping or looping over speech when there's music or game audio behind it.
+- The settings used are saved in `job.json` under `transcription`.
+
+To re-transcribe a job with other settings (the video is **not** downloaded again):
+
+```bash
+python clipper.py fetch "<same URL>" --job <job_id> --model medium --no-vad
+```
 
 ### How downloading works
 
@@ -186,6 +204,31 @@ Output:
 
 ---
 
+## Missing captions? Run check
+
+```bash
+python clipper.py check 20261207_153012_vod
+```
+
+For each moment in `moments.json` it prints how many words `words.json` has inside it and every
+stretch of more than 3 seconds with no words, and confirms that the captions include every word:
+
+```
+#01 01:22:31-01:22:58 (27s)  kai was NOT ready for this
+     words: 61 (2.3/s)
+     gap 01:22:40.120 - 01:22:45.900  (5.8s with no words)
+     captions: every word is included
+```
+
+- **A gap where the streamer is talking** means Whisper missed that speech. Re-transcribe with
+  `--model medium` and/or `--no-vad` (command above), then `check` again.
+- **"words would be missing from the captions"** would mean the renderer dropped words. That should
+  never happen (`cut` checks this for every clip too and prints a warning), so please report it.
+
+Captions show 2-4 words at a time. Pauses up to 1.5 s keep the last words on screen; during longer
+silences no caption is shown. Every word inside the moment, including words right at its start or
+end, is shown at least briefly.
+
 ## Setting up a facecam preset
 
 1. Save a frame where the facecam is visible:
@@ -225,6 +268,7 @@ Output:
 
 | message | fix |
 |---|---|
+| streamer talks but no captions for a while | `python clipper.py check <job_id>`, then re-transcribe with `--model medium` / `--no-vad` (see "Missing captions?") |
 | `ffmpeg was not found` | `winget install -e --id Gyan.FFmpeg`, then open a **new** terminal |
 | `Bad --start: ...` / `Bad start of moment #2` | use `HH:MM:SS`, e.g. `01:05:09` |
 | `moments.json not found` | save Claude's answer as `jobs/<job_id>/moments.json` |
@@ -249,4 +293,4 @@ python -m pytest -q
 Code layout: `clipper.py` (command line) and `cliplib/` with `fetch.py` (fetch command + faster-whisper),
 `download.py` (yt-dlp downloads, progress, stall check, keyframe-exact stream-copy cuts),
 `captions.py` (.ass hook + word captions), `layouts.py` (presets and FFmpeg filter graphs),
-`cut.py` (rendering), `frame.py` (still frame + grid), `util.py` (timestamps, FFmpeg helpers).
+`cut.py` (rendering), `check.py` (words/gaps per moment), `frame.py` (still frame + grid), `util.py` (timestamps, FFmpeg helpers).

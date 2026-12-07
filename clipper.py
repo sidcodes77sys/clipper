@@ -3,6 +3,7 @@
 
   python clipper.py fetch <VOD_URL or video file> [--start HH:MM:SS --end HH:MM:SS] [--legacy-section]
   python clipper.py cut   <job_id> --layout full|facecam|<preset> [--preset NAME] [--only N]
+  python clipper.py check <job_id>
   python clipper.py frame <job_id> --at HH:MM:SS
 """
 from __future__ import annotations
@@ -23,7 +24,10 @@ def build_parser() -> argparse.ArgumentParser:
     f.add_argument("--start", help="only download from here (HH:MM:SS)")
     f.add_argument("--end", help="only download up to here (HH:MM:SS)")
     f.add_argument("--job", help="job folder name (default: date_time_name)")
-    f.add_argument("--model", default="small", help="Whisper model (default: small)")
+    f.add_argument("--model", default="small",
+                   help="Whisper model: small (default, fast) or medium (better with game audio/music)")
+    f.add_argument("--no-vad", dest="vad", action="store_false",
+                   help="turn the voice-activity filter off (try this if speech is missing)")
     f.add_argument("--language", help="force a language code, e.g. en (default: auto-detect)")
     m = f.add_mutually_exclusive_group()
     m.add_argument("--fast-section", dest="method", action="store_const", const="fast",
@@ -46,6 +50,9 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--only", type=int, help="render only moment number N (1 = first)")
     c.add_argument("--font", default="Arial Black", help="font for hook and captions")
 
+    ch = sub.add_parser("check", help="count words per moment and show gaps (missed speech?)")
+    ch.add_argument("job_id")
+
     fr = sub.add_parser("frame", help="save a still frame + pixel grid to measure crop boxes")
     fr.add_argument("job_id")
     fr.add_argument("--at", required=True, help="time in the VOD (HH:MM:SS, as in transcript.txt)")
@@ -65,13 +72,16 @@ def main(argv: list[str] | None = None) -> int:
             start = parse_ts(args.start, "--start") if args.start else None
             end = parse_ts(args.end, "--end") if args.end else None
             cmd_fetch(args.source, start, end, args.job, args.model, args.language,
-                      args.method, max(1, args.connections), args.keep_source)
+                      args.method, max(1, args.connections), args.keep_source, args.vad)
         elif args.command == "cut":
             from cliplib.cut import cmd_cut
             from cliplib.layouts import resolve_layout
             job = job_dir(args.job_id)
             preset = resolve_layout(args.layout, args.preset)
             cmd_cut(job, preset, args.only, args.font)
+        elif args.command == "check":
+            from cliplib.check import cmd_check
+            cmd_check(job_dir(args.job_id))
         elif args.command == "frame":
             from cliplib.frame import cmd_frame
             cmd_frame(job_dir(args.job_id), parse_ts(args.at, "--at"))

@@ -51,5 +51,5 @@ def jobs(tmp_path, monkeypatch):
     d = tmp_path / "jobs"
     monkeypatch.setattr(util, "JOBS_DIR", d)
     monkeypatch.setattr(fetch, "JOBS_DIR", d)
-    monkeypatch.setattr(fetch, "transcribe", lambda video, model="small", language=None: fake_words())
+    monkeypatch.setattr(fetch, "transcribe", lambda video, model="small", language=None, vad=True: fake_words())
     return d
