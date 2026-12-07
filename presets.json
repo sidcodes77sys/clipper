@@ -1,0 +1,17 @@
+{
+  "_help": "Boxes are in pixels of jobs/<job>/video.mp4 (read them off frame_grid.png). source_width/height = size of the video you measured on, so boxes still work on 1080p downloads. facecam_height = share of the 9:16 frame used by the facecam (0.4 = top 40%).",
+  "default": {
+    "source_width": 1280,
+    "source_height": 720,
+    "facecam_height": 0.4,
+    "facecam": {"x": 0, "y": 0, "w": 400, "h": 225},
+    "gameplay": {"x": 200, "y": 0, "w": 880, "h": 720}
+  },
+  "example_streamer": {
+    "source_width": 1280,
+    "source_height": 720,
+    "facecam_height": 0.4,
+    "facecam": {"x": 960, "y": 500, "w": 320, "h": 220},
+    "gameplay": {"x": 240, "y": 0, "w": 800, "h": 720}
+  }
+}

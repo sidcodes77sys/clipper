@@ -1,0 +1,75 @@
+#!/usr/bin/env python
+"""clipper - turn streamer VODs into vertical 9:16 clips with hooks and captions.
+
+  python clipper.py fetch <VOD_URL or video file> [--start HH:MM:SS --end HH:MM:SS]
+  python clipper.py cut   <job_id> --layout full|facecam|<preset> [--preset NAME] [--only N]
+  python clipper.py frame <job_id> --at HH:MM:SS
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+
+from cliplib.util import ClipperError, job_dir, parse_ts
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="clipper.py", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="command", required=True)
+
+    f = sub.add_parser("fetch", help="download a VOD (or part of it) and transcribe it")
+    f.add_argument("source", help="Twitch/Kick/YouTube URL, or a video file on disk")
+    f.add_argument("--start", help="only download from here (HH:MM:SS)")
+    f.add_argument("--end", help="only download up to here (HH:MM:SS)")
+    f.add_argument("--job", help="job folder name (default: date_time_name)")
+    f.add_argument("--model", default="small", help="Whisper model (default: small)")
+    f.add_argument("--language", help="force a language code, e.g. en (default: auto-detect)")
+
+    c = sub.add_parser("cut", help="render the moments in moments.json as vertical clips")
+    c.add_argument("job_id")
+    c.add_argument("--layout", default="full",
+                   help="'full', 'facecam', or the name of a preset in presets.json (default: full)")
+    c.add_argument("--preset", help="preset to use with --layout facecam (default: 'default')")
+    c.add_argument("--only", type=int, help="render only moment number N (1 = first)")
+    c.add_argument("--font", default="Arial Black", help="font for hook and captions")
+
+    fr = sub.add_parser("frame", help="save a still frame + pixel grid to measure crop boxes")
+    fr.add_argument("job_id")
+    fr.add_argument("--at", required=True, help="time in the VOD (HH:MM:SS, as in transcript.txt)")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        try:  # never crash on emoji in titles when the Windows console isn't UTF-8
+            stream.reconfigure(errors="replace")
+        except (AttributeError, ValueError):
+            pass
+    args = build_parser().parse_args(argv)
+    try:
+        if args.command == "fetch":
+            from cliplib.fetch import cmd_fetch
+            start = parse_ts(args.start, "--start") if args.start else None
+            end = parse_ts(args.end, "--end") if args.end else None
+            cmd_fetch(args.source, start, end, args.job, args.model, args.language)
+        elif args.command == "cut":
+            from cliplib.cut import cmd_cut
+            from cliplib.layouts import resolve_layout
+            job = job_dir(args.job_id)
+            preset = resolve_layout(args.layout, args.preset)
+            cmd_cut(job, preset, args.only, args.font)
+        elif args.command == "frame":
+            from cliplib.frame import cmd_frame
+            cmd_frame(job_dir(args.job_id), parse_ts(args.at, "--at"))
+    except ClipperError as e:
+        print(f"\nERROR: {e}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("\nStopped.", file=sys.stderr)
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
