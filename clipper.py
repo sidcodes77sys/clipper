@@ -2,6 +2,7 @@
 """clipper - turn streamer VODs into vertical 9:16 clips with hooks and captions.
 
   python clipper.py fetch <VOD_URL or video file> [--start HH:MM:SS --end HH:MM:SS] [--legacy-section]
+  python clipper.py captions <job_id>      (optional: edit captions/NN.txt before cut)
   python clipper.py cut   <job_id> --layout full|facecam|<preset> [--preset NAME] [--only N]
   python clipper.py check <job_id>
   python clipper.py frame <job_id> --at HH:MM:SS
@@ -25,7 +26,8 @@ def build_parser() -> argparse.ArgumentParser:
     f.add_argument("--end", help="only download up to here (HH:MM:SS)")
     f.add_argument("--job", help="job folder name (default: date_time_name)")
     f.add_argument("--model", default="small",
-                   help="Whisper model: small (default, fast) or medium (better with game audio/music)")
+                   help="Whisper model: small (default, fast), medium, or large-v3-turbo "
+                        "(most accurate with game audio/music, slower)")
     f.add_argument("--no-vad", dest="vad", action="store_false",
                    help="turn the voice-activity filter off (try this if speech is missing)")
     f.add_argument("--language", help="force a language code, e.g. en (default: auto-detect)")
@@ -49,6 +51,12 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--preset", help="preset to use with --layout facecam (default: 'default')")
     c.add_argument("--only", type=int, help="render only moment number N (1 = first)")
     c.add_argument("--font", default="Arial Black", help="font for hook and captions")
+
+    cp = sub.add_parser("captions", help="write editable caption files (captions/NN.txt) per moment")
+    cp.add_argument("job_id")
+    cp.add_argument("--force", action="store_true",
+                    help="overwrite existing captions/NN.txt (your edits are lost)")
+    cp.add_argument("--only", type=int, help="only moment number N")
 
     ch = sub.add_parser("check", help="count words per moment and show gaps (missed speech?)")
     ch.add_argument("job_id")
@@ -79,6 +87,9 @@ def main(argv: list[str] | None = None) -> int:
             job = job_dir(args.job_id)
             preset = resolve_layout(args.layout, args.preset)
             cmd_cut(job, preset, args.only, args.font)
+        elif args.command == "captions":
+            from cliplib.review import cmd_captions
+            cmd_captions(job_dir(args.job_id), args.force, args.only)
         elif args.command == "check":
             from cliplib.check import cmd_check
             cmd_check(job_dir(args.job_id))

@@ -112,8 +112,14 @@ def cmd_cut(job: Path, preset: dict, only: int | None = None, font: str = "Arial
             print(f"  ! moment #{m['index']} is {duration:.0f}s long - Shorts/Reels max is 180s (60-90s is safer).")
         out = clips_dir / f"{m['index']:02d}_{slugify(m['title'] or m['hook'])}.mp4"
         print(f"  [{m['index']:02d}] {fmt_ts(start)}-{fmt_ts(end)} ({duration:.1f}s) -> {out.name}")
-        words = clip_words(all_words, start, end)
-        print(f"       {len(words)} words in captions")
+        source_words, source_name = all_words, "words.json"
+        edited = job / "captions" / f"{m['index']:02d}.txt"
+        if edited.exists():
+            from .review import read_caption_file   # (late import: review imports this module)
+            source_words = read_caption_file(edited, m, all_words)
+            source_name = f"captions/{edited.name} (edited)"
+        words = clip_words(source_words, start, end)
+        print(f"       {len(words)} words in captions, from {source_name}")
         render_clip(video, out, work, preset, src, start - offset, duration, m["hook"], words, font)
         outputs.append((m, out))
 

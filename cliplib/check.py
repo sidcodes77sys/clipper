@@ -59,7 +59,12 @@ def cmd_check(job: Path) -> list[dict]:
         length = m["end"] - m["start"]
         rate = r["words"] / length if length else 0
         print(f"#{m['index']:02d} {fmt_ts(m['start'])}-{fmt_ts(m['end'])} ({length:.0f}s)  {m['hook'][:50]}")
-        print(f"     words: {r['words']} ({rate:.1f}/s)")
+        print(f"     words: {r['words']} ({rate:.1f}/s) in words.json")
+        edited = job / "captions" / f"{m['index']:02d}.txt"
+        if edited.exists():
+            from .review import read_caption_file
+            n = len(clip_words(read_caption_file(edited, m, all_words), m["start"], m["end"]))
+            print(f"     edited captions: captions/{edited.name} ({n} words) - cut uses this file")
         if duration and (m["start"] < offset - 0.5 or m["end"] > offset + duration + 0.5):
             print("     ! partly outside the downloaded video")
         if r["gaps"]:

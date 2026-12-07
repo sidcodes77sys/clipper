@@ -11,6 +11,7 @@ It runs in three steps so you can check each one:
 ```
 1. fetch   ->  download + transcribe        ->  jobs/<job_id>/transcript.txt
 2. (you)   ->  paste transcript into Claude ->  jobs/<job_id>/moments.json
+   captions ->  (optional) fix wrong words   ->  jobs/<job_id>/captions/01.txt ...
 3. cut     ->  render the clips             ->  jobs/<job_id>/clips/01_<name>.mp4
 ```
 
@@ -84,8 +85,10 @@ python clipper.py fetch "https://www.twitch.tv/videos/1234567890" --start 01:20:
 - You can also pass a video file that's already on your PC instead of a URL. With `--start/--end`
   the section is cut out of it without re-encoding (takes seconds).
 - `--language en` skips language detection.
-- **`--model medium` is recommended for noisy streams** (game audio, music, loud alerts behind the
-  voice): it catches much more speech than `small`, but transcribes roughly 2-3x slower on CPU.
+- **Noisy streams** (game audio, music, loud alerts behind the voice): `small` misses speech.
+  - **`--model large-v3-turbo` is the most accurate option.** ~1.6 GB download and several times
+    slower than `small` on a laptop CPU, so it's best on 15-30 minute sections.
+  - `--model medium` is in between (~1.5 GB, roughly 2-3x slower than `small`).
 - `--no-vad` turns the voice filter off (see below). Try it if speech is missing from the transcript.
 
 ### Transcription settings
@@ -100,7 +103,7 @@ python clipper.py fetch "https://www.twitch.tv/videos/1234567890" --start 01:20:
 To re-transcribe a job with other settings (the video is **not** downloaded again):
 
 ```bash
-python clipper.py fetch "<same URL>" --job <job_id> --model medium --no-vad
+python clipper.py fetch "<same URL>" --job <job_id> --model large-v3-turbo --no-vad
 ```
 
 ### How downloading works
@@ -175,6 +178,38 @@ Save Claude's answer as **`jobs/<job_id>/moments.json`**. Format (copy this):
 - `hook`: the text at the top of the clip. `title`: for the file name and `captions.txt` (defaults to the hook).
 - If you paste the whole reply including the ` ```json ` fence, that's fine too.
 
+## Step 2b (optional) - review the captions
+
+Fix wrong words before rendering:
+
+```bash
+python clipper.py captions 20261207_153012_vod
+```
+
+This writes one file per moment, `jobs/<job_id>/captions/01.txt`, `02.txt`, ... with every word
+from `words.json` inside that moment, one per line, in VOD time:
+
+```
+# moment 01  01:22:31.00-01:22:58.00  kai was NOT ready for this
+[01:22:31.20] no
+[01:22:31.45] way
+[01:22:31.80] bro
+```
+
+Open it in Notepad and:
+
+- **fix a word**: change the text, keep the timestamp (`[01:22:31.80] bruh`)
+- **remove words**: delete the lines, e.g. game/NPC dialogue you don't want captioned
+- **add words**: add a line `[HH:MM:SS.ss] word`, or just type words on a line **without** a
+  timestamp: they're spread evenly between the timed words before and after them. Several words on
+  one timed line share the time until the next timed line the same way.
+- lines starting with `#` are ignored; keep the lines in time order.
+
+`cut` uses `captions/NN.txt` when it exists (it says "from captions/01.txt (edited)"), otherwise
+`words.json` as before. Running `captions` again never overwrites files you've edited; use
+`--force` (all moments) or `--force --only 3` to regenerate from `words.json`. If you change a
+moment's times in `moments.json` afterwards, `cut` warns that the file is out of date.
+
 ## Step 3 - cut: render the clips
 
 ```bash
@@ -221,7 +256,8 @@ stretch of more than 3 seconds with no words, and confirms that the captions inc
 ```
 
 - **A gap where the streamer is talking** means Whisper missed that speech. Re-transcribe with
-  `--model medium` and/or `--no-vad` (command above), then `check` again.
+  `--model large-v3-turbo` and/or `--no-vad` (command above), then `check` again - or type the
+  missing words into the moment's caption file (see Step 2b).
 - **"words would be missing from the captions"** would mean the renderer dropped words. That should
   never happen (`cut` checks this for every clip too and prints a warning), so please report it.
 
@@ -268,7 +304,9 @@ end, is shown at least briefly.
 
 | message | fix |
 |---|---|
-| streamer talks but no captions for a while | `python clipper.py check <job_id>`, then re-transcribe with `--model medium` / `--no-vad` (see "Missing captions?") |
+| streamer talks but no captions for a while | `python clipper.py check <job_id>`, then re-transcribe with `--model large-v3-turbo` / `--no-vad` (see "Missing captions?"), or type the missing words into `captions/NN.txt` |
+| wrong words in the captions | `python clipper.py captions <job_id>`, edit `captions/NN.txt`, run `cut` again |
+| `Unknown Whisper model` | check the spelling: `small`, `medium`, `large-v3-turbo` |
 | `ffmpeg was not found` | `winget install -e --id Gyan.FFmpeg`, then open a **new** terminal |
 | `Bad --start: ...` / `Bad start of moment #2` | use `HH:MM:SS`, e.g. `01:05:09` |
 | `moments.json not found` | save Claude's answer as `jobs/<job_id>/moments.json` |
@@ -293,4 +331,4 @@ python -m pytest -q
 Code layout: `clipper.py` (command line) and `cliplib/` with `fetch.py` (fetch command + faster-whisper),
 `download.py` (yt-dlp downloads, progress, stall check, keyframe-exact stream-copy cuts),
 `captions.py` (.ass hook + word captions), `layouts.py` (presets and FFmpeg filter graphs),
-`cut.py` (rendering), `check.py` (words/gaps per moment), `frame.py` (still frame + grid), `util.py` (timestamps, FFmpeg helpers).
+`cut.py` (rendering), `review.py` (editable caption files), `check.py` (words/gaps per moment), `frame.py` (still frame + grid), `util.py` (timestamps, FFmpeg helpers).

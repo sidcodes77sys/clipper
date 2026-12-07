@@ -39,6 +39,25 @@ def copy_local(src: Path, dest: Path, start: float | None, end: float | None) ->
 
 # ---------------------------------------------------------------- transcription
 
+MODEL_SIZES = {"tiny": "75 MB", "base": "145 MB", "small": "480 MB", "medium": "1.5 GB",
+               "large-v3-turbo": "1.6 GB", "turbo": "1.6 GB", "large-v3": "3 GB", "large-v2": "3 GB"}
+
+
+def check_model_name(model_name: str) -> None:
+    """Catch typos before downloading anything. Hugging Face ids (org/name) and local folders pass."""
+    if "/" in model_name or "\\" in model_name or Path(model_name).is_dir():
+        return
+    try:
+        from faster_whisper.utils import available_models
+    except ImportError:
+        return
+    names = available_models()
+    if model_name not in names:
+        raise ClipperError(f"Unknown Whisper model '{model_name}'. Good choices: small, medium, "
+                           f"large-v3-turbo. All names: {', '.join(names)}.\n"
+                           "large-v3-turbo needs faster-whisper 1.1 or newer:  pip install -U faster-whisper")
+
+
 def transcription_options(language: str | None = None, vad: bool = True) -> dict:
     opts = {
         "word_timestamps": True,
@@ -62,7 +81,10 @@ def transcribe(video: Path, model_name: str = "small", language: str | None = No
     except ImportError:
         raise ClipperError("faster-whisper is not installed. Run:  pip install -r requirements.txt")
 
-    print(f"Loading Whisper model '{model_name}' (CPU, int8). First run downloads it (~500 MB)...")
+    check_model_name(model_name)
+    size = MODEL_SIZES.get(model_name.removesuffix(".en"))
+    print(f"Loading Whisper model '{model_name}' (CPU, int8). "
+          + (f"First run downloads it (~{size})..." if size else "First run downloads it..."))
     try:
         model = WhisperModel(model_name, device="cpu", compute_type="int8")
     except Exception as e:  # network/hub errors come in many types
